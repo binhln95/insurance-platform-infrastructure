@@ -19,7 +19,9 @@ The appendix contains the full source of every file this guide refers to.
 All services run on **one EC2 instance**, each in its **own container** and its own ECS service.
 
 ```
-Internet ──:80──► EC2 instance (Elastic IP, public subnet)
+Internet ──HTTPS──► API Gateway HTTP API (https://<id>.execute-api.<region>.amazonaws.com)
+                         │ HTTP
+Internet ──:80─────────► EC2 instance (Elastic IP, public subnet)
                   ┌────────────────────────────────────────────────┐
                   │ gateway   (Apollo Router, host port 80 → 4000) │  the only public service
                   │    │ ECS Service Connect                       │
@@ -36,6 +38,7 @@ Internet ──:80──► EC2 instance (Elastic IP, public subnet)
 | Network mode | `bridge` | `awsvpc` needs one network interface per task, and a small instance has too few. Tasks in `awsvpc` mode on EC2 also get no public IP, so they cannot pull images without a NAT Gateway. |
 | Service-to-service | ECS **Service Connect** (Cloud Map HTTP namespace) | Gives stable names such as `http://identity:8080` in bridge mode, so the gateway needs no IP addresses or host ports. |
 | Public entry | Gateway on **host port 80**, with an **Elastic IP** on the instance | No ALB, to save cost. The Elastic IP is re-attached at boot, so the address survives instance replacement. |
+| HTTPS | **API Gateway HTTP API** in front of port 80 (`gateway.https`) | HTTPS without a domain or an ALB, about $1 per million requests. TLS ends there; everything behind it stays plain HTTP. CloudFront (`https: 'cloudFront'`) is ready in code, but the account must first be verified for CloudFront by AWS Support. |
 | Database | One **RDS PostgreSQL 16** `db.t4g.micro`, with one logical database per service | Managed backups, and the data is separate from the instance. Each service owns its own database. |
 | Egress | Public subnet and public IP, **no NAT Gateway** | Cost. RDS stays in isolated subnets. |
 | Secrets | Secrets Manager (RDS master secret, Identity JWT key) | The values are never in templates, yaml files or GitHub. ECS injects them when the container starts. |
@@ -60,6 +63,7 @@ The two sides meet only through SSM parameters. They are written here and read w
 |---|---|---|
 | `/insurance/<env>/platform/cluster-name` | ECS cluster name | Compute stack |
 | `/insurance/<env>/platform/public-ip` | Elastic IP of the instance | Compute stack |
+| `/insurance/<env>/platform/public-url` | Public HTTPS base URL of the gateway (append `/graphql`) | Gateway stack, when `gateway.https` is not `none` |
 | `/insurance/<env>/platform/database/host` | RDS endpoint | Database stack |
 | `/insurance/<env>/platform/database/port` | RDS port | Database stack |
 | `/insurance/<env>/platform/database/secret-arn` | ARN of the RDS master secret (JSON: `username`, `password`, ...) | Database stack |
@@ -282,14 +286,17 @@ aws secretsmanager get-secret-value --secret-id insurance/dev/rds/master --query
 | Task stops with `CannotPullContainerError` | The image was built for arm64. The script builds `linux/amd64`, so check any manual build |
 | Deploy fails: "the service runs ...:N (COMPLETED)" | The new revision kept crashing and the circuit breaker rolled back. Read the logs |
 | Gateway errors `error sending request ... identity:8080` | Identity is not running, or its Service Connect name changed |
-| `curl http://<ip>/` times out | Check `gateway.allowedIngressCidr` and whether the gateway task is running |
+| `curl http://<ip>/` times out | Check `gateway.allowedIngress` and whether the gateway task is running |
+| HTTPS URL answers `503 Service Unavailable` | API Gateway cannot reach the instance: same checks as above. `429` means `gateway.httpsThrottle` was hit |
 
 ## 11. Known limitations (dev)
 
 - **Single instance.** A gateway deployment stops the old task before it starts the new one, because both
   need port 80. Expect a few seconds of downtime. Identity and Customer deploy without downtime.
-- **No HTTPS.** Restrict `gateway.allowedIngressCidr` to your own IP while testing. Add an ALB or a TLS
-  proxy before real users or tokens go through the gateway.
+- **HTTPS through API Gateway only.** Port 80 on the instance stays open to the internet, because API Gateway
+  calls from AWS addresses that are not published as a prefix list: plain HTTP still works there. API Gateway
+  does not stream, so subscriptions and `@defer` do not work through it, and it waits at most 29 s.
+  With `https: 'cloudFront'` (account verified), set `allowedIngress` to the CloudFront prefix list to close it.
 - **Migrations at startup.** Services apply EF Core migrations when they start. Move this to a one-off task
   before running more than one copy of a service.
 - **One shared database server and master user.** Each service has its own database, but the server and the
@@ -306,6 +313,7 @@ aws secretsmanager get-secret-value --secret-id insurance/dev/rds/master --query
 | RDS `db.t4g.micro` + 20 GiB gp3 | ≈ $20 |
 | Elastic IP (public IPv4) | ≈ $4 |
 | CloudWatch Logs, Secrets Manager, ECR | a few dollars |
+| API Gateway HTTP API | ≈ $1 per million requests: cents in dev |
 
 There is no NAT Gateway and no ALB. Set an AWS Budget. `npx cdk destroy --all` removes everything
 except the ECR repositories (kept on purpose) and a final RDS snapshot.
@@ -501,14 +509,35 @@ export interface EnvironmentConfig {
   readonly gateway: {
     /** Host port on the EC2 instance that serves the GraphQL endpoint to the internet. */
     readonly publicPort: number;
-    /** Who may call the gateway. Narrow it to your own IP (x.x.x.x/32) while testing. */
-    readonly allowedIngressCidr: string;
+    /**
+     * Who may reach publicPort on the instance: a CIDR (0.0.0.0/0, or x.x.x.x/32 while testing), or a managed
+     * prefix list ID (pl-...). With CloudFront in front, use the region's CloudFront origin-facing prefix list
+     * (com.amazonaws.global.cloudfront.origin-facing), so the plain-HTTP port is not reachable directly.
+     */
+    readonly allowedIngress: string;
+    /**
+     * Public HTTPS in front of the gateway (TLS ends there; it reaches the instance over plain HTTP):
+     *   'apiGateway'  API Gateway HTTP API, https://<id>.execute-api.<region>.amazonaws.com. No streaming
+     *                 (subscriptions, @defer), 29 s timeout, 10 MB payloads.
+     *   'cloudFront'  CloudFront, https://<id>.cloudfront.net. Needs an account verified for CloudFront.
+     *   'none'        plain HTTP on the instance's address only.
+     */
+    readonly https: 'apiGateway' | 'cloudFront' | 'none';
+    /** apiGateway: steady-state requests per second and burst allowed, a cap on cost if the URL is abused. */
+    readonly httpsThrottle: { readonly rateLimit: number; readonly burstLimit: number };
     /** Browser origin allowed by CORS (the frontend). */
     readonly frontendOrigin: string;
   };
 
   readonly github: {
     readonly owner: string;
+    /**
+     * Numeric IDs of the owner and of each repository that deploys with OIDC. The repositories use immutable
+     * OIDC subjects (`repo:<owner>@<ownerId>/<repo>@<repoId>:...`), so trust policies need them; see
+     * githubMainBranchSubjects. Find them with `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`.
+     */
+    readonly ownerId: number;
+    readonly repositoryIds: Readonly<Record<string, number>>;
     /**
      * ARN of an existing GitHub OIDC provider in the account. An account can hold only one provider per URL:
      * leave it undefined to create it, or set it if another stack already created it.
@@ -546,6 +575,23 @@ export const platformParameterName = (envName: string, name: string): string =>
 
 export const serviceParameterName = (envName: string, service: string, name: string): string =>
   `/insurance/${envName}/${service}/${name}`;
+
+/**
+ * OIDC `sub` values a repository's workflows on main present, for the trust policy of the role they assume.
+ * Both formats: the legacy `repo:<owner>/<repo>:ref:...` and the immutable `repo:<owner>@<id>/<repo>@<id>:ref:...`
+ * that GitHub issues when the repository uses immutable subjects. The immutable one carries exact IDs, so a
+ * repository deleted and re-created under the same name does not match.
+ */
+export function githubMainBranchSubjects(github: EnvironmentConfig['github'], repository: string): string[] {
+  const repositoryId = github.repositoryIds[repository];
+  if (repositoryId === undefined) {
+    throw new Error(`github.repositoryIds has no entry for ${repository}`);
+  }
+  return [
+    `repo:${github.owner}/${repository}:ref:refs/heads/main`,
+    `repo:${github.owner}@${github.ownerId}/${repository}@${repositoryId}:ref:refs/heads/main`,
+  ];
+}
 ```
 
 ### `lib/config/dev.config.ts`
@@ -574,12 +620,26 @@ export const devConfig: EnvironmentConfig = {
 
   gateway: {
     publicPort: 80,
-    allowedIngressCidr: '0.0.0.0/0',
+    // API Gateway calls from AWS addresses that change, so the port stays open. With https: 'cloudFront', set
+    // this to 'pl-31a34658' (CloudFront origin-facing prefix list, ap-southeast-1) to close it to direct calls.
+    allowedIngress: '0.0.0.0/0',
+    // CloudFront would be the better edge, but the account is not yet verified for it (AWS Support case).
+    https: 'apiGateway',
+    httpsThrottle: { rateLimit: 50, burstLimit: 100 },
     frontendOrigin: 'http://localhost:3000',
   },
 
   github: {
     owner: 'binhln95',
+    ownerId: 24991271,
+    repositoryIds: {
+      'insurance-platform-infrastructure': 1482264191,
+      'insurance-identity-service': 1482324064,
+      'insurance-customer-service': 1482281669,
+      'insurance-graphql-gateway': 1482324390,
+    },
+    // The account already has this provider (created by another stack): reuse it.
+    existingOidcProviderArn: 'arn:aws:iam::925126087404:oidc-provider/token.actions.githubusercontent.com',
   },
 };
 ```
@@ -596,14 +656,14 @@ import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as servicediscovery from 'aws-cdk-lib/aws-servicediscovery';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
-import { ecrRepositoryName, serviceParameterName } from '../config/environment-config';
+import { EnvironmentConfig, ecrRepositoryName, githubMainBranchSubjects, serviceParameterName } from '../config/environment-config';
 
 export interface PlatformServiceProps {
   readonly envName: string;
   /** Short name: ECS service, task family insurance-<env>-<name>, ECR repository, Service Connect DNS name. */
   readonly serviceName: string;
   /** GitHub repository that deploys this service (deploy/service.yaml + the deploy-service workflow). */
-  readonly githubOwner: string;
+  readonly github: EnvironmentConfig['github'];
   readonly githubRepository: string;
   readonly githubProvider: iam.IOpenIdConnectProvider;
 
@@ -727,7 +787,7 @@ export class PlatformService extends Construct {
       assumedBy: new iam.OpenIdConnectPrincipal(props.githubProvider, {
         StringEquals: {
           'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
-          'token.actions.githubusercontent.com:sub': `repo:${props.githubOwner}/${props.githubRepository}:ref:refs/heads/main`,
+          'token.actions.githubusercontent.com:sub': githubMainBranchSubjects(props.github, props.githubRepository),
         },
       }),
       maxSessionDuration: cdk.Duration.hours(1),
@@ -808,7 +868,7 @@ export class EcrStack extends cdk.Stack {
 import * as cdk from 'aws-cdk-lib';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import { Construct } from 'constructs';
-import { EnvironmentConfig } from '../config/environment-config';
+import { EnvironmentConfig, githubMainBranchSubjects } from '../config/environment-config';
 
 export interface GithubOidcStackProps extends cdk.StackProps {
   readonly config: EnvironmentConfig;
@@ -839,7 +899,7 @@ export class GithubOidcStack extends cdk.Stack {
       assumedBy: new iam.OpenIdConnectPrincipal(this.provider, {
         StringEquals: {
           'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
-          'token.actions.githubusercontent.com:sub': `repo:${config.github.owner}/${INFRASTRUCTURE_REPOSITORY}:ref:refs/heads/main`,
+          'token.actions.githubusercontent.com:sub': githubMainBranchSubjects(config.github, INFRASTRUCTURE_REPOSITORY),
         },
       }),
       maxSessionDuration: cdk.Duration.hours(1),
@@ -898,7 +958,9 @@ export class NetworkStack extends cdk.Stack {
       allowAllOutbound: true,
     });
     this.instanceSecurityGroup.addIngressRule(
-      ec2.Peer.ipv4(config.gateway.allowedIngressCidr),
+      config.gateway.allowedIngress.startsWith('pl-')
+        ? ec2.Peer.prefixList(config.gateway.allowedIngress)
+        : ec2.Peer.ipv4(config.gateway.allowedIngress),
       ec2.Port.tcp(config.gateway.publicPort),
       'GraphQL gateway',
     );
@@ -1123,12 +1185,18 @@ export class ComputeStack extends cdk.Stack {
 
 ```ts
 import * as cdk from 'aws-cdk-lib';
+import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2';
+import { HttpUrlIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
+import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
+import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
+import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
+import { platformParameterName } from '../config/environment-config';
 import { PlatformService } from '../constructs/service.construct';
 import { ServiceStackProps } from './services/service-stack-props';
 
 export interface GatewayStackProps extends ServiceStackProps {
-  /** Public address of the ECS instance, for the endpoint output. */
+  /** Public address of the ECS instance, for the endpoint output and the CloudFront origin. */
   readonly publicIp: string;
 }
 
@@ -1136,6 +1204,14 @@ export interface GatewayStackProps extends ServiceStackProps {
  * insurance-graphql-gateway (Apollo Router): the only service published to the internet, on the instance's
  * public port. It is a Service Connect client of identity and customer; where it routes each subgraph is
  * set in insurance-graphql-gateway/deploy/environments/<env>.yaml.
+ *
+ * With gateway.https, API Gateway or CloudFront serves it over HTTPS:
+ *
+ *   browser ──HTTPS──► https://<id>.execute-api.<region>.amazonaws.com ──HTTP──► instance:publicPort ──► gateway
+ *                  (or https://<id>.cloudfront.net)
+ *
+ * Only the edge is TLS: CloudFront reaches the instance over plain HTTP, and the services behind the gateway
+ * keep plain HTTP inside the VPC (Service Connect).
  */
 export class GatewayStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: GatewayStackProps) {
@@ -1145,7 +1221,7 @@ export class GatewayStack extends cdk.Stack {
     new PlatformService(this, 'Gateway', {
       envName: config.envName,
       serviceName: 'gateway',
-      githubOwner: config.github.owner,
+      github: config.github,
       githubRepository: 'insurance-graphql-gateway',
       githubProvider: props.githubProvider,
       cluster: props.cluster,
@@ -1158,6 +1234,84 @@ export class GatewayStack extends cdk.Stack {
 
     const portSuffix = config.gateway.publicPort === 80 ? '' : `:${config.gateway.publicPort}`;
     new cdk.CfnOutput(this, 'GraphqlEndpoint', { value: `http://${props.publicIp}${portSuffix}/graphql` });
+
+    // The edge reaches the instance by the Elastic IP's public EC2 name, ec2-a-b-c-d.<region>.compute.amazonaws.com
+    // (CloudFront origins must be DNS names, not IPs).
+    const originDomain = cdk.Fn.join('', [
+      'ec2-', cdk.Fn.join('-', cdk.Fn.split('.', props.publicIp)), `.${this.region}.compute.amazonaws.com`,
+    ]);
+    const originBase = `http://${originDomain}${portSuffix}`;
+
+    let httpsUrl: string | undefined;
+    if (config.gateway.https === 'apiGateway') {
+      httpsUrl = this.addApiGateway(props, originBase);
+    } else if (config.gateway.https === 'cloudFront') {
+      httpsUrl = this.addCloudFront(props, originDomain);
+    }
+    if (httpsUrl) {
+      new ssm.StringParameter(this, 'PublicUrlParam', {
+        parameterName: platformParameterName(config.envName, 'public-url'),
+        description: 'Public HTTPS base URL of the GraphQL gateway',
+        stringValue: httpsUrl,
+      });
+      new cdk.CfnOutput(this, 'GraphqlHttpsEndpoint', { value: `${httpsUrl}/graphql` });
+    }
+  }
+
+  /** HTTP API passing every path and method through to the router. Returns its base URL. */
+  private addApiGateway(props: GatewayStackProps, originBase: string): string {
+    const { config } = props;
+    const api = new apigwv2.HttpApi(this, 'HttpsApi', {
+      apiName: `insurance-${config.envName}-gateway`,
+      description: 'Public HTTPS entry of the GraphQL gateway',
+      // No corsPreflight: OPTIONS goes through, and the router answers CORS itself (cors in router.yaml).
+      createDefaultStage: false,
+    });
+    // Headers (Authorization, Origin, x-correlation-id, ...), query string and body pass through unchanged.
+    api.addRoutes({
+      path: '/{proxy+}',
+      methods: [apigwv2.HttpMethod.ANY],
+      integration: new HttpUrlIntegration('Router', `${originBase}/{proxy}`, {
+        method: apigwv2.HttpMethod.ANY,
+        timeout: cdk.Duration.seconds(29), // the maximum; the router's own limit is 30 s (traffic_shaping.router.timeout)
+      }),
+    });
+    new apigwv2.HttpStage(this, 'HttpsApiStage', {
+      httpApi: api,
+      stageName: '$default',
+      autoDeploy: true,
+      throttle: config.gateway.httpsThrottle,
+    });
+    return `https://${api.apiId}.execute-api.${this.region}.amazonaws.com`;
+  }
+
+  /** CloudFront distribution in front of the router. Returns its base URL. */
+  private addCloudFront(props: GatewayStackProps, originDomain: string): string {
+    const { config } = props;
+
+    const distribution = new cloudfront.Distribution(this, 'Cdn', {
+      comment: `insurance-${config.envName} GraphQL gateway`,
+      // 200 includes the Asian edge locations; 100 would serve Asia from North America and Europe.
+      priceClass: cloudfront.PriceClass.PRICE_CLASS_200,
+      httpVersion: cloudfront.HttpVersion.HTTP2_AND_3,
+      defaultBehavior: {
+        origin: new origins.HttpOrigin(originDomain, {
+          protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
+          httpPort: config.gateway.publicPort,
+          // Matches the router's own timeout (traffic_shaping.router.timeout in router.yaml).
+          readTimeout: cdk.Duration.seconds(30),
+        }),
+        viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.HTTPS_ONLY,
+        allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL, // POST /graphql, OPTIONS preflight
+        // GraphQL answers depend on the body and the caller's token: never cache, forward every header
+        // (Authorization, Origin for CORS, x-correlation-id, ...), query string and cookie.
+        cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
+        originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+        compress: true,
+      },
+    });
+
+    return `https://${distribution.distributionDomainName}`;
   }
 }
 ```
@@ -1217,7 +1371,7 @@ export class IdentityStack extends cdk.Stack {
     new PlatformService(this, 'Identity', {
       envName: config.envName,
       serviceName: 'identity',
-      githubOwner: config.github.owner,
+      github: config.github,
       githubRepository: 'insurance-identity-service',
       githubProvider: props.githubProvider,
       cluster: props.cluster,
@@ -1251,7 +1405,7 @@ export class CustomerStack extends cdk.Stack {
     new PlatformService(this, 'Customer', {
       envName: config.envName,
       serviceName: 'customer',
-      githubOwner: config.github.owner,
+      github: config.github,
       githubRepository: 'insurance-customer-service',
       githubProvider: props.githubProvider,
       cluster: props.cluster,
@@ -1402,13 +1556,22 @@ echo "    $TASK_DEF_ARN"
 echo "==> Updating ECS service $CLUSTER/$ECS_SERVICE"
 aws ecs update-service --cluster "$CLUSTER" --service "$ECS_SERVICE" --task-definition "$TASK_DEF_ARN" >/dev/null
 
-echo "==> Waiting for the service to become stable (up to 10 minutes)"
-aws ecs wait services-stable --cluster "$CLUSTER" --services "$ECS_SERVICE" || true
+# Wait on the deployment's rolloutState, not `aws ecs wait services-stable`: that waiter only compares
+# task counts, so it returns as soon as the new task runs (at once when the old task was stopped first,
+# as for a fixed host port), while ECS still reports the rollout IN_PROGRESS.
+# The deployment circuit breaker rolls back a revision that keeps failing: the PRIMARY deployment then
+# runs the previous revision, which counts as a failure here.
+WAIT_SECONDS=${WAIT_SECONDS:-900}
+echo "==> Waiting for the rollout to complete (up to $((WAIT_SECONDS / 60)) minutes)"
+deadline=$((SECONDS + WAIT_SECONDS))
+while :; do
+  read -r RUNNING_TASK_DEF ROLLOUT < <(aws ecs describe-services --cluster "$CLUSTER" --services "$ECS_SERVICE" \
+    --query 'services[0].deployments[?status==`PRIMARY`] | [0].[taskDefinition, rolloutState]' --output text)
+  [[ "$RUNNING_TASK_DEF" != "$TASK_DEF_ARN" || "$ROLLOUT" == "COMPLETED" || "$ROLLOUT" == "FAILED" ]] && break
+  (( SECONDS >= deadline )) && break
+  sleep 15
+done
 
-# The deployment circuit breaker rolls back a revision that keeps failing; the service is then "stable"
-# again, but on the previous revision. Check what it actually runs.
-read -r RUNNING_TASK_DEF ROLLOUT < <(aws ecs describe-services --cluster "$CLUSTER" --services "$ECS_SERVICE" \
-  --query 'services[0].deployments[?status==`PRIMARY`] | [0].[taskDefinition, rolloutState]' --output text)
 if [[ "$RUNNING_TASK_DEF" != "$TASK_DEF_ARN" || "$ROLLOUT" != "COMPLETED" ]]; then
   echo "Deployment failed: the service runs $RUNNING_TASK_DEF ($ROLLOUT)." >&2
   echo "Logs: aws logs tail /insurance/$ENV_NAME/$SERVICE --since 15m" >&2

@@ -39,7 +39,9 @@ export class NetworkStack extends cdk.Stack {
       allowAllOutbound: true,
     });
     this.instanceSecurityGroup.addIngressRule(
-      ec2.Peer.ipv4(config.gateway.allowedIngressCidr),
+      config.gateway.allowedIngress.startsWith('pl-')
+        ? ec2.Peer.prefixList(config.gateway.allowedIngress)
+        : ec2.Peer.ipv4(config.gateway.allowedIngress),
       ec2.Port.tcp(config.gateway.publicPort),
       'GraphQL gateway',
     );

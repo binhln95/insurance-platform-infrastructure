@@ -21,7 +21,12 @@ export const devConfig: EnvironmentConfig = {
 
   gateway: {
     publicPort: 80,
-    allowedIngressCidr: '0.0.0.0/0',
+    // API Gateway calls from AWS addresses that change, so the port stays open. With https: 'cloudFront', set
+    // this to 'pl-31a34658' (CloudFront origin-facing prefix list, ap-southeast-1) to close it to direct calls.
+    allowedIngress: '0.0.0.0/0',
+    // CloudFront would be the better edge, but the account is not yet verified for it (AWS Support case).
+    https: 'apiGateway',
+    httpsThrottle: { rateLimit: 50, burstLimit: 100 },
     frontendOrigin: 'http://localhost:3000',
   },
 

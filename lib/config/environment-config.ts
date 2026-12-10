@@ -23,8 +23,22 @@ export interface EnvironmentConfig {
   readonly gateway: {
     /** Host port on the EC2 instance that serves the GraphQL endpoint to the internet. */
     readonly publicPort: number;
-    /** Who may call the gateway. Narrow it to your own IP (x.x.x.x/32) while testing. */
-    readonly allowedIngressCidr: string;
+    /**
+     * Who may reach publicPort on the instance: a CIDR (0.0.0.0/0, or x.x.x.x/32 while testing), or a managed
+     * prefix list ID (pl-...). With CloudFront in front, use the region's CloudFront origin-facing prefix list
+     * (com.amazonaws.global.cloudfront.origin-facing), so the plain-HTTP port is not reachable directly.
+     */
+    readonly allowedIngress: string;
+    /**
+     * Public HTTPS in front of the gateway (TLS ends there; it reaches the instance over plain HTTP):
+     *   'apiGateway'  API Gateway HTTP API, https://<id>.execute-api.<region>.amazonaws.com. No streaming
+     *                 (subscriptions, @defer), 29 s timeout, 10 MB payloads.
+     *   'cloudFront'  CloudFront, https://<id>.cloudfront.net. Needs an account verified for CloudFront.
+     *   'none'        plain HTTP on the instance's address only.
+     */
+    readonly https: 'apiGateway' | 'cloudFront' | 'none';
+    /** apiGateway: steady-state requests per second and burst allowed, a cap on cost if the URL is abused. */
+    readonly httpsThrottle: { readonly rateLimit: number; readonly burstLimit: number };
     /** Browser origin allowed by CORS (the frontend). */
     readonly frontendOrigin: string;
   };
