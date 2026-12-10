@@ -21,7 +21,7 @@ export class GatewayStack extends cdk.Stack {
     new PlatformService(this, 'Gateway', {
       envName: config.envName,
       serviceName: 'gateway',
-      githubOwner: config.github.owner,
+      github: config.github,
       githubRepository: 'insurance-graphql-gateway',
       githubProvider: props.githubProvider,
       cluster: props.cluster,

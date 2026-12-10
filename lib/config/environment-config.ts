@@ -32,6 +32,13 @@ export interface EnvironmentConfig {
   readonly github: {
     readonly owner: string;
     /**
+     * Numeric IDs of the owner and of each repository that deploys with OIDC. The repositories use immutable
+     * OIDC subjects (`repo:<owner>@<ownerId>/<repo>@<repoId>:...`), so trust policies need them; see
+     * githubMainBranchSubjects. Find them with `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`.
+     */
+    readonly ownerId: number;
+    readonly repositoryIds: Readonly<Record<string, number>>;
+    /**
      * ARN of an existing GitHub OIDC provider in the account. An account can hold only one provider per URL:
      * leave it undefined to create it, or set it if another stack already created it.
      */
@@ -68,3 +75,20 @@ export const platformParameterName = (envName: string, name: string): string =>
 
 export const serviceParameterName = (envName: string, service: string, name: string): string =>
   `/insurance/${envName}/${service}/${name}`;
+
+/**
+ * OIDC `sub` values a repository's workflows on main present, for the trust policy of the role they assume.
+ * Both formats: the legacy `repo:<owner>/<repo>:ref:...` and the immutable `repo:<owner>@<id>/<repo>@<id>:ref:...`
+ * that GitHub issues when the repository uses immutable subjects. The immutable one carries exact IDs, so a
+ * repository deleted and re-created under the same name does not match.
+ */
+export function githubMainBranchSubjects(github: EnvironmentConfig['github'], repository: string): string[] {
+  const repositoryId = github.repositoryIds[repository];
+  if (repositoryId === undefined) {
+    throw new Error(`github.repositoryIds has no entry for ${repository}`);
+  }
+  return [
+    `repo:${github.owner}/${repository}:ref:refs/heads/main`,
+    `repo:${github.owner}@${github.ownerId}/${repository}@${repositoryId}:ref:refs/heads/main`,
+  ];
+}

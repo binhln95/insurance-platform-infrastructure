@@ -7,14 +7,14 @@ import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as servicediscovery from 'aws-cdk-lib/aws-servicediscovery';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
-import { ecrRepositoryName, serviceParameterName } from '../config/environment-config';
+import { EnvironmentConfig, ecrRepositoryName, githubMainBranchSubjects, serviceParameterName } from '../config/environment-config';
 
 export interface PlatformServiceProps {
   readonly envName: string;
   /** Short name: ECS service, task family insurance-<env>-<name>, ECR repository, Service Connect DNS name. */
   readonly serviceName: string;
   /** GitHub repository that deploys this service (deploy/service.yaml + the deploy-service workflow). */
-  readonly githubOwner: string;
+  readonly github: EnvironmentConfig['github'];
   readonly githubRepository: string;
   readonly githubProvider: iam.IOpenIdConnectProvider;
 
@@ -138,7 +138,7 @@ export class PlatformService extends Construct {
       assumedBy: new iam.OpenIdConnectPrincipal(props.githubProvider, {
         StringEquals: {
           'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
-          'token.actions.githubusercontent.com:sub': `repo:${props.githubOwner}/${props.githubRepository}:ref:refs/heads/main`,
+          'token.actions.githubusercontent.com:sub': githubMainBranchSubjects(props.github, props.githubRepository),
         },
       }),
       maxSessionDuration: cdk.Duration.hours(1),

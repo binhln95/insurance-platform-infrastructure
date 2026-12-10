@@ -28,7 +28,7 @@ export class IdentityStack extends cdk.Stack {
     new PlatformService(this, 'Identity', {
       envName: config.envName,
       serviceName: 'identity',
-      githubOwner: config.github.owner,
+      github: config.github,
       githubRepository: 'insurance-identity-service',
       githubProvider: props.githubProvider,
       cluster: props.cluster,

@@ -27,6 +27,13 @@ export const devConfig: EnvironmentConfig = {
 
   github: {
     owner: 'binhln95',
+    ownerId: 24991271,
+    repositoryIds: {
+      'insurance-platform-infrastructure': 1482264191,
+      'insurance-identity-service': 1482324064,
+      'insurance-customer-service': 1482281669,
+      'insurance-graphql-gateway': 1482324390,
+    },
     // The account already has this provider (created by another stack): reuse it.
     existingOidcProviderArn: 'arn:aws:iam::925126087404:oidc-provider/token.actions.githubusercontent.com',
   },

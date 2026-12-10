@@ -15,7 +15,7 @@ export class CustomerStack extends cdk.Stack {
     new PlatformService(this, 'Customer', {
       envName: config.envName,
       serviceName: 'customer',
-      githubOwner: config.github.owner,
+      github: config.github,
       githubRepository: 'insurance-customer-service',
       githubProvider: props.githubProvider,
       cluster: props.cluster,

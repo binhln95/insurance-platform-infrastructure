@@ -1,7 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import { Construct } from 'constructs';
-import { EnvironmentConfig } from '../config/environment-config';
+import { EnvironmentConfig, githubMainBranchSubjects } from '../config/environment-config';
 
 export interface GithubOidcStackProps extends cdk.StackProps {
   readonly config: EnvironmentConfig;
@@ -32,7 +32,7 @@ export class GithubOidcStack extends cdk.Stack {
       assumedBy: new iam.OpenIdConnectPrincipal(this.provider, {
         StringEquals: {
           'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
-          'token.actions.githubusercontent.com:sub': `repo:${config.github.owner}/${INFRASTRUCTURE_REPOSITORY}:ref:refs/heads/main`,
+          'token.actions.githubusercontent.com:sub': githubMainBranchSubjects(config.github, INFRASTRUCTURE_REPOSITORY),
         },
       }),
       maxSessionDuration: cdk.Duration.hours(1),
