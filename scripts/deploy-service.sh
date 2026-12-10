@@ -132,13 +132,22 @@ echo "    $TASK_DEF_ARN"
 echo "==> Updating ECS service $CLUSTER/$ECS_SERVICE"
 aws ecs update-service --cluster "$CLUSTER" --service "$ECS_SERVICE" --task-definition "$TASK_DEF_ARN" >/dev/null
 
-echo "==> Waiting for the service to become stable (up to 10 minutes)"
-aws ecs wait services-stable --cluster "$CLUSTER" --services "$ECS_SERVICE" || true
+# Wait on the deployment's rolloutState, not `aws ecs wait services-stable`: that waiter only compares
+# task counts, so it returns as soon as the new task runs (at once when the old task was stopped first,
+# as for a fixed host port), while ECS still reports the rollout IN_PROGRESS.
+# The deployment circuit breaker rolls back a revision that keeps failing: the PRIMARY deployment then
+# runs the previous revision, which counts as a failure here.
+WAIT_SECONDS=${WAIT_SECONDS:-900}
+echo "==> Waiting for the rollout to complete (up to $((WAIT_SECONDS / 60)) minutes)"
+deadline=$((SECONDS + WAIT_SECONDS))
+while :; do
+  read -r RUNNING_TASK_DEF ROLLOUT < <(aws ecs describe-services --cluster "$CLUSTER" --services "$ECS_SERVICE" \
+    --query 'services[0].deployments[?status==`PRIMARY`] | [0].[taskDefinition, rolloutState]' --output text)
+  [[ "$RUNNING_TASK_DEF" != "$TASK_DEF_ARN" || "$ROLLOUT" == "COMPLETED" || "$ROLLOUT" == "FAILED" ]] && break
+  (( SECONDS >= deadline )) && break
+  sleep 15
+done
 
-# The deployment circuit breaker rolls back a revision that keeps failing; the service is then "stable"
-# again, but on the previous revision. Check what it actually runs.
-read -r RUNNING_TASK_DEF ROLLOUT < <(aws ecs describe-services --cluster "$CLUSTER" --services "$ECS_SERVICE" \
-  --query 'services[0].deployments[?status==`PRIMARY`] | [0].[taskDefinition, rolloutState]' --output text)
 if [[ "$RUNNING_TASK_DEF" != "$TASK_DEF_ARN" || "$ROLLOUT" != "COMPLETED" ]]; then
   echo "Deployment failed: the service runs $RUNNING_TASK_DEF ($ROLLOUT)." >&2
   echo "Logs: aws logs tail /insurance/$ENV_NAME/$SERVICE --since 15m" >&2
