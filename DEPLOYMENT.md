@@ -183,6 +183,19 @@ aws ecs describe-services --cluster insurance-dev --services identity customer g
   --query "services[].[serviceName,runningCount,status]" --output table
 ```
 
+Then put a real signing key in Identity's JWT secret, once. The stack creates it with a random placeholder,
+because Secrets Manager cannot generate an RSA key, and Identity refuses to start until it holds an RSA
+private key in PEM form. The key goes straight from `openssl` to the secret, never to a file or the terminal:
+
+```bash
+ARN=$(aws ssm get-parameter --name /insurance/dev/identity/jwt-signing-key-secret-arn --query Parameter.Value --output text)
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
+  | aws secretsmanager put-secret-value --secret-id "$ARN" --secret-string file:///dev/stdin
+# Check it without printing it: expect "RSA Private-Key: (2048 bit)"
+aws secretsmanager get-secret-value --secret-id "$ARN" --query SecretString --output text \
+  | openssl pkey -noout -text | head -1
+```
+
 Next, deploy the applications from their own repositories, in this order: **identity → customer → gateway**.
 Each service repository has its own `DEPLOYMENT.md`. Identity goes first because Customer downloads its
 signing keys from Identity, and the gateway routes to both.
@@ -284,6 +297,7 @@ aws secretsmanager get-secret-value --secret-id insurance/dev/rds/master --query
 | Service stack fails: `ParameterNotFound` while a service deploys | The service's stack is not deployed, or the environment yaml references a parameter that does not exist |
 | Task stops with `ResourceInitializationError: unable to pull secrets` | The secret is not in the service's `readableSecrets` |
 | Task stops with `CannotPullContainerError` | The image was built for arm64. The script builds `linux/amd64`, so check any manual build |
+| Identity exits at startup: `No supported key formats were found` | Its JWT secret does not hold an RSA PEM key (the placeholder), or the environment variable is not `Jwt__SigningKeyPem`. See "First deployment" |
 | Deploy fails: "the service runs ...:N (COMPLETED)" | The new revision kept crashing and the circuit breaker rolled back. Read the logs |
 | Gateway errors `error sending request ... identity:8080` | Identity is not running, or its Service Connect name changed |
 | `curl http://<ip>/` times out | Check `gateway.allowedIngress` and whether the gateway task is running |
@@ -301,9 +315,6 @@ aws secretsmanager get-secret-value --secret-id insurance/dev/rds/master --query
   before running more than one copy of a service.
 - **One shared database server and master user.** Each service has its own database, but the server and the
   user are shared. Create a user per service when you harden the setup.
-- **JWT mismatch (application code, not infrastructure).** Identity signs tokens with HS256 and serves no
-  JWKS. Customer accepts only RS256 tokens whose keys it downloads from Identity. Authenticated calls to
-  Customer fail until the two agree.
 
 ## 12. Cost (ap-southeast-1, on-demand, approximate)
 
@@ -1358,7 +1369,10 @@ export class IdentityStack extends cdk.Stack {
     super(scope, id, props);
     const { config } = props;
 
-    // Key that signs access tokens (Jwt:SigningKey). Generated once; rotating it signs everyone out.
+    // Key that signs access tokens (Identity's Jwt:SigningKeyPem): an RSA private key in PEM form, at least
+    // 2048 bits. Secrets Manager cannot generate one, so the secret starts as a random placeholder that Identity
+    // refuses at startup: replace it once after the first deploy (DEPLOYMENT.md, "First deployment"). CDK does
+    // not overwrite the value afterwards. Rotating it signs everyone out.
     const signingKey = new secretsmanager.Secret(this, 'JwtSigningKey', {
       secretName: `insurance/${config.envName}/identity/jwt-signing-key`,
       generateSecretString: { passwordLength: 64, excludePunctuation: true },

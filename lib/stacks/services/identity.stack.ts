@@ -15,7 +15,10 @@ export class IdentityStack extends cdk.Stack {
     super(scope, id, props);
     const { config } = props;
 
-    // Key that signs access tokens (Jwt:SigningKey). Generated once; rotating it signs everyone out.
+    // Key that signs access tokens (Identity's Jwt:SigningKeyPem): an RSA private key in PEM form, at least
+    // 2048 bits. Secrets Manager cannot generate one, so the secret starts as a random placeholder that Identity
+    // refuses at startup: replace it once after the first deploy (DEPLOYMENT.md, "First deployment"). CDK does
+    // not overwrite the value afterwards. Rotating it signs everyone out.
     const signingKey = new secretsmanager.Secret(this, 'JwtSigningKey', {
       secretName: `insurance/${config.envName}/identity/jwt-signing-key`,
       generateSecretString: { passwordLength: 64, excludePunctuation: true },
