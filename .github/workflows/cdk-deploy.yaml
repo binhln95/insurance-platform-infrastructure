@@ -1,0 +1,63 @@
+name: CDK deploy
+
+# Deploys the platform (shared infrastructure) from this repository. Run by hand.
+#
+# Service stacks (Identity, Customer, Gateway) are for the first deployment of a service: they create its
+# ECS service with a placeholder container. After that the service deploys itself from its repository.
+# Redeploying a service stack with a change to its ECS service puts the placeholder back: deploy the
+# service again from its repository afterwards.
+on:
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: Stack to deploy (without the Insurance-<env>- prefix)
+        type: choice
+        options: [platform, Ecr, Network, Database, Compute, Identity, Customer, Gateway]
+        default: platform
+      env:
+        description: Environment
+        type: choice
+        options: [dev]
+        default: dev
+
+# Never two deployments of the same environment at once; a queued one waits instead of cancelling.
+concurrency:
+  group: cdk-deploy-${{ inputs.env }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # GitHub OIDC -> AWS
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # Role created by the GithubOidc stack (insurance-<env>-cdk-deploy). Set AWS_ACCOUNT_ID as a repository variable.
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/insurance-${{ inputs.env }}-cdk-deploy
+          aws-region: ap-southeast-1
+
+      - name: Deploy
+        env:
+          STACK: ${{ inputs.stack }}
+          ENV_NAME: ${{ inputs.env }}
+        run: |
+          if [ "$STACK" = "platform" ]; then
+            # GithubOidc is left out: it holds the role this job runs as; deploy it from a workstation.
+            TARGETS="Insurance-$ENV_NAME-Ecr Insurance-$ENV_NAME-Network Insurance-$ENV_NAME-Database Insurance-$ENV_NAME-Compute"
+          else
+            TARGETS="Insurance-$ENV_NAME-$STACK"
+          fi
+          npx cdk deploy $TARGETS --exclusively -c env="$ENV_NAME" --require-approval never

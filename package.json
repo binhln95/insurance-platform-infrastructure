@@ -1,0 +1,28 @@
+{
+  "name": "insurance-platform-infrastructure",
+  "version": "0.1.0",
+  "private": true,
+  "bin": {
+    "insurance-platform": "bin/insurance-platform.js"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "synth": "cdk synth --quiet",
+    "diff": "cdk diff",
+    "deploy": "cdk deploy",
+    "cdk": "cdk"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.278.0",
+    "constructs": "^10.8.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "aws-cdk": "^2.1149.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,0 +1,70 @@
+/** Settings for one deployment environment (dev, prod, ...). No secrets here: they live in Secrets Manager. */
+export interface EnvironmentConfig {
+  /** Short name used in stack names, resource names and SSM paths, e.g. "dev". */
+  readonly envName: string;
+  readonly region: string;
+  /** Fixed AZs, so `cdk synth` needs no AWS lookup (works offline and in CI). RDS needs at least two. */
+  readonly availabilityZones: string[];
+  readonly vpcCidr: string;
+
+  readonly ecs: {
+    /** The single EC2 instance that runs every container. */
+    readonly instanceType: string;
+  };
+
+  readonly database: {
+    readonly instanceType: string;
+    readonly allocatedStorageGiB: number;
+    readonly backupRetentionDays: number;
+    /** true: the database cannot be deleted by `cdk destroy` or a stack change until this is turned off. */
+    readonly deletionProtection: boolean;
+  };
+
+  readonly gateway: {
+    /** Host port on the EC2 instance that serves the GraphQL endpoint to the internet. */
+    readonly publicPort: number;
+    /** Who may call the gateway. Narrow it to your own IP (x.x.x.x/32) while testing. */
+    readonly allowedIngressCidr: string;
+    /** Browser origin allowed by CORS (the frontend). */
+    readonly frontendOrigin: string;
+  };
+
+  readonly github: {
+    readonly owner: string;
+    /**
+     * ARN of an existing GitHub OIDC provider in the account. An account can hold only one provider per URL:
+     * leave it undefined to create it, or set it if another stack already created it.
+     */
+    readonly existingOidcProviderArn?: string;
+  };
+}
+
+/** One deployable service, and the GitHub repository that builds its image. */
+export interface ServiceDefinition {
+  /** Short name: ECR repository insurance/<name>, Service Connect name, SSM path. */
+  readonly name: 'identity' | 'customer' | 'gateway';
+  readonly repository: string;
+}
+
+export const SERVICES: ServiceDefinition[] = [
+  { name: 'identity', repository: 'insurance-identity-service' },
+  { name: 'customer', repository: 'insurance-customer-service' },
+  { name: 'gateway', repository: 'insurance-graphql-gateway' },
+];
+
+/** ECR repository name for a service. */
+export const ecrRepositoryName = (service: string): string => `insurance/${service}`;
+
+/*
+ * SSM parameters are the contract between this repository and the service repositories: the infrastructure
+ * writes them, a service's deploy reads them (as {{ssm:/insurance/...}} in deploy/environments/<env>.yaml,
+ * and its roles and log group by convention).
+ *
+ *   /insurance/<env>/platform/<name>   shared: cluster, database host/port/secret
+ *   /insurance/<env>/<service>/<name>  one service: execution-role-arn, task-role-arn, log-group, ...
+ */
+export const platformParameterName = (envName: string, name: string): string =>
+  `/insurance/${envName}/platform/${name}`;
+
+export const serviceParameterName = (envName: string, service: string, name: string): string =>
+  `/insurance/${envName}/${service}/${name}`;

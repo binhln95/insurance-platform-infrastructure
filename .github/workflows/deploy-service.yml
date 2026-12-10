@@ -1,0 +1,75 @@
+name: Deploy service
+
+# Reusable workflow: each service repository calls it from its own .github/workflows/deploy.yml.
+# It deploys the caller's deploy/service.yaml (+ deploy/environments/<env>.yaml) with
+# scripts/deploy-service.sh from this repository, so every service deploys the same way.
+#
+#   jobs:
+#     deploy:
+#       uses: <owner>/insurance-platform-infrastructure/.github/workflows/deploy-service.yml@main
+#       with:
+#         environment: dev
+#         aws-account-id: ${{ vars.AWS_ACCOUNT_ID }}
+#       permissions:
+#         contents: read
+#         id-token: write
+#
+# The caller passes its repository variable AWS_ACCOUNT_ID. It deploys with the role
+# insurance-<env>-deploy-<service>, created by the service's stack, which only trusts that repository's main.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: Environment (deploy/environments/<environment>.yaml)
+        type: string
+        default: dev
+      aws-account-id:
+        type: string
+        required: true
+      ref:
+        description: "Commit of the service repository to deploy (default: the triggering commit)"
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # One deployment per service and environment at a time; a newer one waits instead of cancelling.
+    concurrency:
+      group: deploy-${{ github.repository }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout service
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Checkout platform scripts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/insurance-platform-infrastructure
+          ref: main
+          path: .platform
+
+      # yq and jq are preinstalled on ubuntu-latest.
+      - name: Read deployment descriptor
+        id: descriptor
+        run: |
+          echo "service=$(yq '.service.name' deploy/service.yaml)" >> "$GITHUB_OUTPUT"
+          echo "region=$(yq '.region' deploy/environments/${{ inputs.environment }}.yaml)" >> "$GITHUB_OUTPUT"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ inputs.aws-account-id }}:role/insurance-${{ inputs.environment }}-deploy-${{ steps.descriptor.outputs.service }}
+          aws-region: ${{ steps.descriptor.outputs.region }}
+
+      - name: Deploy
+        # .platform is a checkout inside the service's working tree: hide it from the "dirty tree" check.
+        run: |
+          echo ".platform/" >> .git/info/exclude
+          .platform/scripts/deploy-service.sh . "${{ inputs.environment }}"
