@@ -15,7 +15,7 @@ export interface ComputeStackProps extends cdk.StackProps {
 }
 
 /**
- * ECS cluster backed by exactly one EC2 instance. Every service (gateway, identity, customer) runs as its own
+ * ECS cluster backed by exactly one EC2 instance. Every service (gateway, identity, customer, product, quotation) runs as its own
  * ECS service, in its own container, on that instance. Containers find each other through ECS Service Connect
  * (e.g. http://identity:8080), which works with the bridge network mode used here.
  *

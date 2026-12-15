@@ -13,7 +13,7 @@ export interface DatabaseStackProps extends cdk.StackProps {
 
 /**
  * One shared RDS PostgreSQL server (cost). Each service owns its own logical database on it
- * ("identity", "customer"), created by that service's EF Core migrations; no service reads another's.
+ * ("identity", "customer", "product", "quotation"), created by that service's EF Core migrations; no service reads another's.
  */
 export class DatabaseStack extends cdk.Stack {
   readonly instance: rds.DatabaseInstance;

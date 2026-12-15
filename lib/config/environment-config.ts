@@ -63,13 +63,15 @@ export interface EnvironmentConfig {
 /** One deployable service, and the GitHub repository that builds its image. */
 export interface ServiceDefinition {
   /** Short name: ECR repository insurance/<name>, Service Connect name, SSM path. */
-  readonly name: 'identity' | 'customer' | 'gateway';
+  readonly name: 'identity' | 'customer' | 'product' | 'quotation' | 'gateway';
   readonly repository: string;
 }
 
 export const SERVICES: ServiceDefinition[] = [
   { name: 'identity', repository: 'insurance-identity-service' },
   { name: 'customer', repository: 'insurance-customer-service' },
+  { name: 'product', repository: 'insurance-product-service' },
+  { name: 'quotation', repository: 'insurance-quotation-service' },
   { name: 'gateway', repository: 'insurance-graphql-gateway' },
 ];
 

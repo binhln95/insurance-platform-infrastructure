@@ -26,10 +26,13 @@ Internet ──:80─────────► EC2 instance (Elastic IP, publi
                   │ gateway   (Apollo Router, host port 80 → 4000) │  the only public service
                   │    │ ECS Service Connect                       │
                   │    ├──► identity:8080   (Identity.Api)         │  internal only
-                  │    └──► customer:8080   (CustomerService.Api)  │  internal only
+                  │    ├──► customer:8080   (CustomerService.Api)  │  internal only
+                  │    ├──► product:8080    (ProductService.Api)   │  internal only ──► SNS insurance-dev-product-events
+                  │    └──► quotation:8080  (QuotationService.Api) │  internal only ──► SNS insurance-dev-quotation-events
+                  │                                                │      SQS insurance-dev-quotation-inbox ◄── product events
                   └──────────────┬─────────────────────────────────┘
                                  │ 5432, TLS
-                  RDS PostgreSQL 16 (isolated subnets): databases "identity", "customer"
+                  RDS PostgreSQL 16 (isolated subnets): databases "identity", "customer", "product", "quotation"
 ```
 
 | Decision | Choice | Why |
@@ -79,13 +82,15 @@ resolves each reference when it deploys. Secret ARNs pass through it, but secret
 
 | Stack | Contents |
 |---|---|
-| `Insurance-dev-Ecr` | ECR repositories `insurance/identity`, `insurance/customer`, `insurance/gateway`: immutable tags, scan on push, keep 20 images |
+| `Insurance-dev-Ecr` | ECR repositories `insurance/identity`, `insurance/customer`, `insurance/product`, `insurance/quotation`, `insurance/gateway`: immutable tags, scan on push, keep 20 images |
 | `Insurance-dev-GithubOidc` | GitHub OIDC provider; role `insurance-dev-cdk-deploy` for this repository |
 | `Insurance-dev-Network` | VPC `10.20.0.0/16`, 2 AZs, public + isolated subnets, no NAT; security groups for the instance and the database |
 | `Insurance-dev-Database` | RDS PostgreSQL 16 `db.t4g.micro`, 20 GiB gp3, encrypted, master secret `insurance/dev/rds/master` |
 | `Insurance-dev-Compute` | ECS cluster `insurance-dev`, launch template (ECS-optimized AL2023, IMDSv2, 30 GiB gp3), Auto Scaling group of 1, capacity provider, Elastic IP, Service Connect namespace `insurance-dev.internal` |
 | `Insurance-dev-Identity` | Identity's ECS service, roles, log group, deploy role, and its JWT signing key secret |
 | `Insurance-dev-Customer` | Customer's ECS service, roles, log group, deploy role |
+| `Insurance-dev-Product` | Product's ECS service, roles, log group, deploy role; SNS topic `insurance-dev-product-events` (publish granted to the task role, ARN in SSM `/insurance/dev/product/events-topic-arn`) |
+| `Insurance-dev-Quotation` | Quotation's ECS service, roles, log group, deploy role; SNS topic `insurance-dev-quotation-events` (publish granted to the task role); SQS `insurance-dev-quotation-inbox` + DLQ `insurance-dev-quotation-inbox-dlq` (5 receives), subscribed to the product topic with an `eventType` filter and raw delivery (consume granted to the task role). It finds that topic through SSM `/insurance/dev/product/events-topic-arn`, resolved at deploy time, not through a stack reference: deploy `Insurance-dev-Product` first, and redeploy Quotation if the product topic changes. SSM `/insurance/dev/quotation/events-topic-arn` and `/insurance/dev/quotation/inbox-queue-url`. Set `consumeUnderwritingEvents` once an Underwriting stack publishes `/insurance/dev/underwriting/events-topic-arn` |
 | `Insurance-dev-Gateway` | Gateway's ECS service (host port 80), roles, log group, deploy role; output `GraphqlEndpoint` |
 
 Each service stack uses the `PlatformService` construct
@@ -125,7 +130,9 @@ insurance-platform-infrastructure/
 │       └── services/
 │           ├── service-stack-props.ts
 │           ├── identity.stack.ts
-│           └── customer.stack.ts
+│           ├── customer.stack.ts
+│           ├── product.stack.ts
+│           └── quotation.stack.ts
 ├── scripts/deploy-service.sh              # deploys one service from its repository (CI and local)
 ├── .github/workflows/
 │   ├── cdk-validate.yaml                  # tsc + cdk synth on every PR
@@ -178,8 +185,8 @@ aws cloudformation describe-stacks --stack-name Insurance-dev-Gateway \
 curl http://<PublicIp>/
 # -> gateway: placeholder, deploy it from insurance-graphql-gateway
 
-# All three services are running, each with 1 task
-aws ecs describe-services --cluster insurance-dev --services identity customer gateway \
+# All four services are running, each with 1 task
+aws ecs describe-services --cluster insurance-dev --services identity customer product quotation gateway \
   --query "services[].[serviceName,runningCount,status]" --output table
 ```
 
@@ -196,9 +203,9 @@ aws secretsmanager get-secret-value --secret-id "$ARN" --query SecretString --ou
   | openssl pkey -noout -text | head -1
 ```
 
-Next, deploy the applications from their own repositories, in this order: **identity → customer → gateway**.
-Each service repository has its own `DEPLOYMENT.md`. Identity goes first because Customer downloads its
-signing keys from Identity, and the gateway routes to both.
+Next, deploy the applications from their own repositories, in this order: **identity → customer → product → quotation → gateway**.
+Each service repository has its own `DEPLOYMENT.md`. Identity goes first because Customer, Product and Quotation download
+their signing keys from Identity, and the gateway routes to all of them.
 
 ## 7. CI/CD setup
 

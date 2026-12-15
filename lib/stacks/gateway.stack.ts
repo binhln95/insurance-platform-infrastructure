@@ -16,7 +16,7 @@ export interface GatewayStackProps extends ServiceStackProps {
 
 /**
  * insurance-graphql-gateway (Apollo Router): the only service published to the internet, on the instance's
- * public port. It is a Service Connect client of identity and customer; where it routes each subgraph is
+ * public port. It is a Service Connect client of identity, customer, product and quotation; where it routes each subgraph is
  * set in insurance-graphql-gateway/deploy/environments/<env>.yaml.
  *
  * With gateway.https, API Gateway or CloudFront serves it over HTTPS:

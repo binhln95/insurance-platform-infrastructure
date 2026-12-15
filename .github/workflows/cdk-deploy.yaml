@@ -2,7 +2,7 @@ name: CDK deploy
 
 # Deploys the platform (shared infrastructure) from this repository. Run by hand.
 #
-# Service stacks (Identity, Customer, Gateway) are for the first deployment of a service: they create its
+# Service stacks (Identity, Customer, Product, Quotation, Gateway) are for the first deployment of a service: they create its
 # ECS service with a placeholder container. After that the service deploys itself from its repository.
 # Redeploying a service stack with a change to its ECS service puts the placeholder back: deploy the
 # service again from its repository afterwards.
@@ -12,7 +12,7 @@ on:
       stack:
         description: Stack to deploy (without the Insurance-<env>- prefix)
         type: choice
-        options: [platform, Ecr, Network, Database, Compute, Identity, Customer, Gateway]
+        options: [platform, Ecr, Network, Database, Compute, Identity, Customer, Product, Quotation, Gateway]
         default: platform
       env:
         description: Environment

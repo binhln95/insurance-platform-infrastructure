@@ -10,6 +10,8 @@ import { GithubOidcStack } from '../lib/stacks/github-oidc.stack';
 import { NetworkStack } from '../lib/stacks/network.stack';
 import { CustomerStack } from '../lib/stacks/services/customer.stack';
 import { IdentityStack } from '../lib/stacks/services/identity.stack';
+import { ProductStack } from '../lib/stacks/services/product.stack';
+import { QuotationStack } from '../lib/stacks/services/quotation.stack';
 
 const configs: Record<string, EnvironmentConfig> = { dev: devConfig };
 
@@ -46,6 +48,9 @@ const platform = {
 };
 new IdentityStack(app, stack('Identity'), { ...platform, databaseSecret: database.secret });
 new CustomerStack(app, stack('Customer'), { ...platform, databaseSecret: database.secret });
+new ProductStack(app, stack('Product'), { ...platform, databaseSecret: database.secret });
+// Subscribes to Product's topic through SSM, not a stack reference: deploy Product first.
+new QuotationStack(app, stack('Quotation'), { ...platform, databaseSecret: database.secret });
 new GatewayStack(app, stack('Gateway'), { ...platform, publicIp: compute.publicIp });
 
 cdk.Tags.of(app).add('project', 'insurance-platform');

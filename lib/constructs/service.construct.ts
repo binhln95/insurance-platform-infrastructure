@@ -50,6 +50,8 @@ export interface PlatformServiceProps {
  */
 export class PlatformService extends Construct {
   readonly service: ecs.Ec2Service;
+  /** Role the application runs as: grant it the AWS permissions it needs (SNS, SQS, ...). */
+  readonly taskRole: iam.IRole;
 
   constructor(scope: Construct, id: string, props: PlatformServiceProps) {
     super(scope, id);
@@ -77,8 +79,8 @@ export class PlatformService extends Construct {
       secret.grantRead(executionRole);
     }
 
-    // Used by the application itself. Add the AWS permissions it needs (SNS, SQS, ...) here.
-    const taskRole = new iam.Role(this, 'TaskRole', {
+    // Used by the application itself. The service's stack grants it what the application needs (SNS, SQS, ...).
+    const taskRole = this.taskRole = new iam.Role(this, 'TaskRole', {
       roleName: `${family}-task`,
       assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com'),
     });
